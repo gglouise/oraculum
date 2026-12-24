@@ -1,4 +1,5 @@
 import { supabase } from './database.js';
+import { normalizeMessageContent } from '@whiskeysockets/baileys';
 
 const roles = ['entrada', 'conselho', 'oraculo', 'servicos', 'geral', 'correios'];
 const ownerCache = new WeakMap();
@@ -35,8 +36,12 @@ async function ownerIdentities(sock) {
     if (!ids.some(id => id.endsWith('@lid'))) {
         try {
             const [account] = await sock.onWhatsApp(number) || [];
-            const lid = userJid(account?.lid || account?.jid);
-            if (account && account.exists !== false && lid?.endsWith('@lid')) ids.push(lid);
+            if (account && account.exists !== false) {
+                for (const candidate of [account.jid, account.lid, account.id, account.phoneNumber]) {
+                    const normalized = userJid(candidate);
+                    if (normalized && !ids.includes(normalized)) ids.push(normalized);
+                }
+            }
         } catch {
             // O número configurado continua válido; LID desconhecido não recebe acesso.
         }
@@ -71,12 +76,14 @@ export async function handleCommand(sock, msg) {
     const group = chat.endsWith('@g.us');
     if (!group && !userJid(chat)) return;
 
-    const text = (msg.message.conversation ||
-        msg.message.extendedTextMessage?.text || '').trim();
+    const message = normalizeMessageContent(msg.message) || msg.message;
+    const text = (message.conversation ||
+        message.extendedTextMessage?.text || '').trim();
     if (!text.startsWith('!')) return;
 
     const [command, action, ...args] = text.toLowerCase().split(/\s+/);
     if (command !== '!ping' && command !== '!adm') return;
+    console.log('[Comando]', command, command === '!adm' ? (['grupo','add','rem','cargos','grupos','ajuda'].includes(action) ? action : 'outro') : '', group ? 'grupo' : 'privado');
     const reply = (message, mentions = []) => sock.sendMessage(chat, {
         text: message,
         ...(mentions.length ? { mentions } : {})
@@ -90,14 +97,43 @@ export async function handleCommand(sock, msg) {
         return;
     }
 
-    const sender = await identities(sock,
-        group ? msg.key.participant : chat,
-        group ? msg.key.participantAlt : msg.key.remoteJidAlt);
-    const founderIds = await ownerIdentities(sock);
-    const isOwner = sender.some(id => founderIds.includes(id));
+    const primary = group ? msg.key.participant : chat;
+    const alternate = group ? msg.key.participantAlt : msg.key.remoteJidAlt;
+    let sender = [...new Set([primary, alternate].map(userJid).filter(Boolean))];
+    const number = (process.env.OWNER_NUMBER || '').trim();
+    let founderIds = /^\d{8,15}$/.test(number) ? [number + '@s.whatsapp.net'] : [];
+    let isOwner = sender.some(id => founderIds.includes(id));
+
+    if (!isOwner) {
+        sender = await identities(sock, ...sender);
+        isOwner = sender.some(id => founderIds.includes(id));
+    }
+
+    // Em grupos que usam LID, tente o cadastro oficial do participante.
+    if (!isOwner && group && sender.length && !sender.some(id => id.endsWith('@s.whatsapp.net'))) {
+        try {
+            const metadata = await sock.groupMetadata(chat);
+            const participant = metadata.participants.find(p =>
+                [p.id, p.jid, p.lid, p.phoneNumber].map(userJid)
+                    .some(id => id && sender.includes(id)));
+            if (participant) {
+                sender = [...new Set([...sender, ...[participant.id, participant.jid,
+                    participant.lid, participant.phoneNumber].map(userJid).filter(Boolean)])];
+            }
+        } catch {
+            console.log('[Comando] identificação pelo grupo indisponível.');
+        }
+        isOwner = sender.some(id => founderIds.includes(id));
+    }
+
+    if (!isOwner) {
+        founderIds = await ownerIdentities(sock);
+        isOwner = sender.some(id => founderIds.includes(id));
+    }
     const isAdmin = isOwner || (await administrators(sender)).length > 0;
+    console.log('[Permissão]', isOwner ? 'fundadora' : isAdmin ? 'administrador' : 'não autorizado');
     if (!isAdmin) {
-        if (!group || (role && role !== 'geral')) await reply('Você não possui permissão para utilizar este comando.');
+        if (!group || (role && role !== 'geral') || (action === 'grupo' && !role)) await reply('Você não possui permissão para utilizar este comando.');
         return;
     }
 
@@ -130,7 +166,7 @@ export async function handleCommand(sock, msg) {
 
     if (action === 'add' || action === 'rem') {
         if (!isOwner) return reply('Somente a fundadora pode conceder ou remover cargos.');
-        const mentions = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+        const mentions = message.extendedTextMessage?.contextInfo?.mentionedJid || [];
         if (mentions.length !== 1) return reply('Mencione exatamente uma pessoa: !adm ' + action + ' @usuário.');
         const ids = await identities(sock, mentions[0]);
         if (!ids.length) return reply('Não foi possível identificar a pessoa mencionada.');
