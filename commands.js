@@ -85,6 +85,21 @@ const housePowers = {
     Viper: 'Os Animos — controle de animais.',
     Arven: 'Os Silenciadores — desativação dos poderes de outras pessoas.'
 };
+const houseInfo = {
+    Calore: ['Linhagem Real · Vermelho e preto','Octavian, o Rei Fundador; Camille, a Rainha; Genevieve, a Consorte.'],
+    Jacos: ['Branco e dourado','Celeste, a Fundadora; Ambrose, o Orador da Coroa.'],
+    Merandus: ['Azul-escuro e branco','Isolde, a Primeira; Lucien, o Conselheiro; Dahlia, a Aranha.'],
+    Samos: ['Preto e prata','Alaric, o Mestre das Forjas; Marcella, a Herdeira; Darius, o Fundador.'],
+    Provos: ['Preto e dourado','Benedict, o Construtor; Helena, a Protetora.'],
+    Welle: ['Verde e dourado','Elowen, a Guardiã do Bosque; Florian, o Senhor dos Pomares.'],
+    Osanos: ['Azul e verde','Lorelei, a Senhora das Marés.'],
+    Laris: ['Branco e cinza','Astrid, a Mensageira; Soren, o Navegador.'],
+    Rhambos: ['Marrom e vermelho','Magnus, o Protetor.'],
+    Haven: ['Preto','Selene, a Guardiã; Corvin, o Espião; Odette, a Espiã.'],
+    Viper: ['Verde e preto','Freya, a Primeira.'],
+    Arven: ['Branco','Agatha, a Juíza; Gideon, o Capitão.']
+};
+const playerQueries = ['!vagas','!avatares','!prateados','!vermelhos','!casa','!ficha'];
 const labels = {
     nome: 'name', 'nome do personagem': 'name', idade: 'age', sangue: 'blood',
     linhagem: 'house', casa: 'house', avatar: 'avatar', personalidade: 'personality',
@@ -144,17 +159,17 @@ function parseForm(body) {
     return fields;
 }
 
-function characterText(row) {
+function characterText(row, includePrivate = true) {
     return [
         'Ficha ' + formatId(row.id) + ' — ' + (row.status || 'pendente'),
         'Nome: ' + row.name, 'Idade: ' + row.age, 'Sangue: ' + row.blood,
         'Linhagem: ' + (row.house || '—'), 'Avatar: ' + row.avatar,
-        ...(row.power_rarity ? ['Raridade do poder: ' + row.power_rarity + ' (d100: ' + row.power_roll + ')'] : []),
+        ...(includePrivate && row.power_rarity ? ['Raridade do poder: ' + row.power_rarity + ' (d100: ' + row.power_roll + ')'] : []),
         ...(row.status==='aprovado' && row.blood==='prateado' ? ['Poder: ' + housePowers[row.house]] : []),
         'Personalidade: ' + row.personality, 'Ambição: ' + row.ambition,
         '', 'Atributos', 'Força: ' + row.strength, 'Intelecto: ' + row.intellect,
         'Carisma: ' + row.charisma, 'Agilidade: ' + row.agility, 'Domínio: ' + row.mastery,
-        ...(row.correction_reason ? ['Motivo da correção: ' + row.correction_reason] : [])
+        ...(includePrivate && row.correction_reason ? ['Motivo da correção: ' + row.correction_reason] : [])
     ].join('\n');
 }
 
@@ -227,6 +242,132 @@ async function registrationCommand(sock,msg,chat,role,command,text,reply) {
     await reply(['Inscrição '+label+' recebida. Vaga e avatar reservados.',...resultLines,'Aguarde a análise do Conselho.'+(sent?'':' A entrega ao Conselho falhou; a administração pode consultar a ficha.')].join('\n'));
 }
 
+function readPage(args) {
+    if (!args.length) return 1;
+    if (args.length!==1 || !/^\d+$/.test(args[0])) return null;
+    const page=Number(args[0]);
+    return Number.isInteger(page) && page>=1 && page<=50 ? page : null;
+}
+
+const listName = r => formatId(r.id)+' — '+r.name;
+const statusLabel = status => ({aprovado:'aprovada',pendente:'pendente',correcao:'em correção'})[status] || status;
+const houseAvailable = (rows,house) => 3-rows.filter(r=>r.house===house).length;
+
+async function queryPage(query,args,usage,title,format,reply) {
+    const page=readPage(args);
+    if (!page) return reply('Use '+usage+' [página].');
+    const size=20;
+    const {data,error,count}=await query.range((page-1)*size,page*size-1);
+    check(error);
+    if (!data.length) return reply('Nenhum resultado nesta página.');
+    return reply([title+' — '+count+' resultado(s) · página '+page+' de '+Math.ceil(count/size),...data.map(format)].join('\n'));
+}
+
+async function publicQuery(sock,msg,chat,role,command,args,reply) {
+    if (!['entrada','servicos'].includes(role)) {
+        if (!chat.endsWith('@g.us') || (role && role!=='geral')) return reply('Este comando está disponível nos grupos Entrada e Serviços.');
+        return;
+    }
+
+    if (command==='!ficha') {
+        if (args.length!==1 || !/^#[0-9]{3}$/.test(args[0]) || args[0]==='#000') return reply('Use !ficha #001.');
+        const id=Number(args[0].slice(1));
+        // A consulta pública nunca inclui identificadores do jogador, raridade ou motivos de correção.
+        const fields='id,name,age,blood,house,avatar,personality,ambition,strength,intellect,charisma,agility,mastery,status';
+        const {data,error}=await supabase.from('characters').select(fields).eq('id',id).eq('status','aprovado').maybeSingle();
+        check(error);
+        if (data) return reply(characterText(data,false));
+        const ids=await registrationIdentity(sock,msg,chat);
+        if (!ids.length) return reply('Ficha não encontrada ou indisponível.');
+        const own=await supabase.from('characters').select(fields+',player_jid,power_rarity,power_roll,correction_reason')
+            .eq('id',id).neq('status','aprovado').overlaps('player_ids',ids).maybeSingle();
+        check(own.error);
+        if (!own.data) return reply('Ficha não encontrada ou indisponível.');
+        // Envia exclusivamente à conta que foi identificada no comando.
+        const recipient=ids.find(x=>x.endsWith('@lid'))||ids[0];
+        const ok=await tryNotify(sock,recipient,characterText(own.data));
+        return reply(ok?'Consulta enviada no privado.':'Não foi possível enviar a consulta no privado.');
+    }
+    if (command==='!avatares') {
+        const q=supabase.from('characters').select('avatar,status',{count:'exact'}).order('avatar_key').order('id');
+        return queryPage(q,args,command,'Avatares',r=>r.avatar+' — '+(r.status==='aprovado'?'ocupado':'reservado'),reply);
+    }
+    if (command==='!vermelhos') {
+        const q=supabase.from('characters').select('id,name',{count:'exact'}).eq('blood','vermelho').eq('status','aprovado').order('id');
+        return queryPage(q,args,command,'Vermelhos aprovados',listName,reply);
+    }
+    if (command==='!casa') {
+        if (args.length!==1) return reply('Use !casa [nome]. Casas: '+houses.join(', ')+'.');
+        const house=houses.find(h=>identityText(h)===identityText(args[0]));
+        if (!house) return reply('Linhagem não encontrada. Casas: '+houses.join(', ')+'.');
+        const {data,error}=await supabase.from('characters').select('id,name,status,house').eq('house',house).order('id');
+        check(error);
+        const members=data.filter(r=>r.status==='aprovado');
+        const reserved=data.length-members.length;
+        return reply(['Casa '+house,houseInfo[house][0],'Poder: '+housePowers[house],
+            'Figuras históricas: '+houseInfo[house][1],'',
+            'Vagas disponíveis: '+houseAvailable(data,house)+'/3',
+            'Vagas reservadas: '+reserved,'Membros aprovados: '+members.length,
+            ...(members.length ? members.map(listName) : ['Nenhum membro aprovado.'])].join('\n'));
+    }
+    if (args.length) return reply('Use '+command+'.');
+    if (command==='!vagas') {
+        const {data,error}=await supabase.from('characters').select('house').eq('blood','prateado');
+        check(error);
+        return reply(['Vagas disponíveis nas linhagens',...houses.map(h=>h+': '+houseAvailable(data,h)+'/3'),
+            '','Prateados: '+(36-data.length)+'/36 vagas livres.','Vermelhos: sem limite de vagas (sujeitos ao limite geral de IDs).'].join('\n'));
+    }
+    if (command==='!prateados') {
+        const {data,error}=await supabase.from('characters').select('id,name,house').eq('blood','prateado').eq('status','aprovado').order('id');
+        check(error);
+        const sections=houses.map(h=>{
+            const members=data.filter(r=>r.house===h);
+            return h+' ('+members.length+'/3)\n'+(members.length?members.map(listName).join('\n'):'Nenhum membro aprovado.');
+        });
+        return reply(['Prateados aprovados: '+data.length,...sections].join('\n\n'));
+    }
+}
+
+// Reúne personagens que compartilham uma identidade de WhatsApp confirmada.
+function groupPlayers(rows) {
+    const groups=[];
+    for (const row of rows) {
+        const ids=new Set([row.player_jid,...(row.player_ids||[])].filter(Boolean));
+        const merged={ids,characters:[row],jid:row.player_jid};
+        for (let i=groups.length-1;i>=0;i--) {
+            const g=groups[i];
+            if ([...g.ids].some(x=>merged.ids.has(x))) {
+                for (const x of g.ids) merged.ids.add(x);
+                merged.characters.push(...g.characters);
+                groups.splice(i,1);
+            }
+        }
+        merged.characters.sort((a,b)=>a.id-b.id);
+        merged.jid=[...merged.ids].find(x=>x.endsWith('@lid'))||merged.jid;
+        groups.push(merged);
+    }
+    return groups.sort((a,b)=>a.characters[0].id-b.characters[0].id);
+}
+
+async function adminConsult(action,args,reply) {
+    if (action==='reservas') {
+        const q=supabase.from('characters').select('id,name,blood,house,avatar,status',{count:'exact'})
+            .neq('status','aprovado').order('id');
+        return queryPage(q,args,'!adm reservas','Reservas',r=>listName(r)+' — '+r.blood+(r.house?' / '+r.house:'')+' — '+statusLabel(r.status)+'\nAvatar: '+r.avatar,reply);
+    }
+    const page=readPage(args);
+    if (!page) return reply('Use !adm jogadores [página].');
+    const {data,error}=await supabase.from('characters').select('id,name,blood,status,player_jid,player_ids').order('id').range(0,998);
+    check(error);
+    const groups=groupPlayers(data);
+    const size=20;
+    const selected=groups.slice((page-1)*size,page*size);
+    if (!selected.length) return reply('Nenhum jogador nesta página.');
+    return reply(['Jogadores: '+groups.length+' · página '+page+' de '+Math.ceil(groups.length/size),
+        ...selected.map(g=>'@'+g.jid.split('@')[0]+'\n'+g.characters.map(r=>listName(r)+' — '+r.blood+' ('+statusLabel(r.status)+')').join('\n'))
+    ].join('\n\n'),selected.map(g=>g.jid));
+}
+
 async function registrationAdmin(sock,action,args,text,reply) {
     if (action==='inscricoes') {
         const page=args[0] ? Number(args[0]) : 1;
@@ -291,8 +432,8 @@ export async function handleCommand(sock, msg) {
     if (!text.startsWith('!')) return;
 
     const [command, action, ...args] = text.toLowerCase().split(/\s+/);
-    if (!['!ping','!adm','!iniciar','!criar'].includes(command)) return;
-    console.log('[Comando]', command, command === '!adm' ? (['grupo','add','rem','cargos','grupos','ajuda','aprovar','corrigir','inscricoes','ficha','apagar'].includes(action) ? action : 'outro') : '', group ? 'grupo' : 'privado');
+    if (!['!ping','!adm','!iniciar','!criar',...playerQueries].includes(command)) return;
+    console.log('[Comando]', command, command === '!adm' ? (['grupo','add','rem','cargos','grupos','ajuda','aprovar','corrigir','inscricoes','ficha','apagar','jogadores','reservas'].includes(action) ? action : 'outro') : '', group ? 'grupo' : 'privado');
     const reply = (message, mentions = []) => sock.sendMessage(chat, {
         text: message,
         ...(mentions.length ? { mentions } : {})
@@ -306,6 +447,16 @@ export async function handleCommand(sock, msg) {
         } catch (error) {
             console.error('[Inscrição] falha de processamento:', error.message);
             if (role === 'entrada') return reply('Não foi possível processar a inscrição. Consulte a administração antes de reenviar.');
+            return;
+        }
+    }
+
+    if (playerQueries.includes(command)) {
+        try {
+            return await publicQuery(sock,msg,chat,role,command,[action,...args].filter(Boolean),reply);
+        } catch(error) {
+            console.error('[Consulta] falha de processamento:',error.message);
+            if (['entrada','servicos'].includes(role)) return reply('Não foi possível realizar a consulta. Tente novamente.');
             return;
         }
     }
@@ -383,6 +534,16 @@ export async function handleCommand(sock, msg) {
         }
     }
 
+    if (['jogadores','reservas'].includes(action)) {
+        if (role!=='conselho') return reply('Este comando está disponível apenas no Conselho.');
+        try {
+            return await adminConsult(action,args,reply);
+        } catch(error) {
+            console.error('[Consulta] falha administrativa:',error.message);
+            return reply('Não foi possível realizar a consulta. Tente novamente.');
+        }
+    }
+
     if (['inscricoes','ficha','aprovar','corrigir','apagar'].includes(action)) {
         try {
             return await registrationAdmin(sock,action,args,text,reply);
@@ -431,7 +592,7 @@ export async function handleCommand(sock, msg) {
     }
 
     if (action === 'ajuda' || !action) {
-        return reply(['!adm grupo [função]', '!adm grupos', '!adm cargos', '!adm ajuda', '!adm inscricoes', '!adm ficha #001', '!adm aprovar #001', '!adm corrigir #001 [motivo]', '!adm apagar #001',
+        return reply(['!adm grupo [função]', '!adm grupos', '!adm cargos', '!adm ajuda', '!adm inscricoes', '!adm ficha #001', '!adm aprovar #001', '!adm corrigir #001 [motivo]', '!adm apagar #001', '!adm jogadores [página]', '!adm reservas [página]',
             ...(isOwner ? ['!adm add @usuário', '!adm rem @usuário'] : [])].join('\n'));
     }
 }
