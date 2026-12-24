@@ -5,7 +5,6 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import express from 'express';
 import pino from 'pino';
-import qrcode from 'qrcode-terminal';
 import { handleCommand } from './commands.js';
 
 // Servidor
@@ -26,6 +25,15 @@ async function startBot() {
     const { state, saveCreds } =
         await useMultiFileAuthState('./auth');
 
+    const phone = (process.env.PHONE_NUMBER || '').trim();
+
+    if (!state.creds.registered && !/^\d{8,15}$/.test(phone)) {
+        console.log('Configure PHONE_NUMBER no Render (DDI + DDD + número, somente dígitos).');
+        return;
+    }
+
+    let pairingRequested = false;
+
     const sock = makeWASocket({
         auth: state,
         logger: pino({ level: 'silent' })
@@ -45,12 +53,20 @@ async function startBot() {
     }
 });
 
-    sock.ev.on('connection.update', (update) => {
+    sock.ev.on('connection.update', async (update) => {
 
         const { connection, lastDisconnect, qr } = update;
 
-        if (qr) {
-            qrcode.generate(qr, { small: true });
+        if (qr && !state.creds.registered && !pairingRequested) {
+            pairingRequested = true;
+
+            try {
+                const code = await sock.requestPairingCode(phone);
+                console.log('Código de pareamento:', code);
+            } catch (error) {
+                pairingRequested = false;
+                console.error('Não foi possível solicitar o código:', error.message);
+            }
         }
 
         if (connection === 'open') {
