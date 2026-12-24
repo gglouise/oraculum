@@ -6,6 +6,7 @@ import makeWASocket, {
 import express from 'express';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
+import { handleCommand } from './commands.js';
 
 // Servidor
 const app = express();
@@ -31,6 +32,18 @@ async function startBot() {
     });
 
     sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+
+    if (type !== 'notify') return;
+
+    for (const msg of messages) {
+        try {
+            await handleCommand(sock, msg);
+        } catch (error) {
+            console.error('Erro no comando:', error);
+        }
+    }
+});
 
     sock.ev.on('connection.update', (update) => {
 
