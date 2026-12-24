@@ -71,6 +71,20 @@ async function administrators(ids) {
 
 
 const houses = ['Calore','Jacos','Merandus','Samos','Provos','Welle','Osanos','Laris','Rhambos','Haven','Viper','Arven'];
+const housePowers = {
+    Calore: 'Os Ardentes — manipulação do fogo.',
+    Jacos: 'Os Cantores — hipnose através das palavras.',
+    Merandus: 'Os Murmuradores — controle da mente.',
+    Samos: 'Os Magnetrons — manipulação de metais.',
+    Provos: 'Os Telecs — movimentação de objetos com a mente.',
+    Welle: 'Os Verdes — manipulação da natureza.',
+    Osanos: 'Os Ninfoides — manipulação da água.',
+    Laris: 'Os Dobra-ventos — manipulação do vento.',
+    Rhambos: 'Os Gigantes — manipulação da terra.',
+    Haven: 'Os Sombrios — manipulação da luz e das sombras.',
+    Viper: 'Os Animos — controle de animais.',
+    Arven: 'Os Silenciadores — desativação dos poderes de outras pessoas.'
+};
 const labels = {
     nome: 'name', 'nome do personagem': 'name', idade: 'age', sangue: 'blood',
     linhagem: 'house', casa: 'house', avatar: 'avatar', personalidade: 'personality',
@@ -115,8 +129,8 @@ function parseForm(body) {
     fields.age = Number(fields.age);
     fields.blood = identityText(fields.blood);
     if (!['prateado','vermelho'].includes(fields.blood)) throw new Error('Sangue deve ser prateado ou vermelho.');
-    const house = houses.find(h=>identityText(h)===identityText(fields.house || ''));
-    if (fields.blood==='prateado' && !house) throw new Error('Escolha uma linhagem válida: ' + houses.join(', ') + '.');
+    const house = identityText(fields.house || '')==='aleatoria' ? 'aleatoria' : houses.find(h=>identityText(h)===identityText(fields.house || ''));
+    if (fields.blood==='prateado' && !house) throw new Error('Escolha uma linhagem válida: ' + houses.join(', ') + ' ou Aleatória.');
     if (fields.blood==='vermelho' && fields.house && !['-','—','nenhuma','nao se aplica'].includes(identityText(fields.house))) throw new Error('Vermelhos não possuem linhagem.');
     fields.house = fields.blood==='prateado' ? house : null;
     if (!/^[\p{L}\p{M}][\p{L}\p{M} .’'-]*$/u.test(fields.avatar) || /(?:www\.|https?\b)/i.test(fields.avatar)) throw new Error('Informe somente o nome de uma pessoa real como avatar, sem links.');
@@ -135,6 +149,8 @@ function characterText(row) {
         'Ficha ' + formatId(row.id) + ' — ' + (row.status || 'pendente'),
         'Nome: ' + row.name, 'Idade: ' + row.age, 'Sangue: ' + row.blood,
         'Linhagem: ' + (row.house || '—'), 'Avatar: ' + row.avatar,
+        ...(row.power_rarity ? ['Raridade do poder: ' + row.power_rarity + ' (d100: ' + row.power_roll + ')'] : []),
+        ...(row.status==='aprovado' && row.blood==='prateado' ? ['Poder: ' + housePowers[row.house]] : []),
         'Personalidade: ' + row.personality, 'Ambição: ' + row.ambition,
         '', 'Atributos', 'Força: ' + row.strength, 'Intelecto: ' + row.intellect,
         'Carisma: ' + row.charisma, 'Agilidade: ' + row.agility, 'Domínio: ' + row.mastery,
@@ -187,7 +203,7 @@ async function registrationCommand(sock,msg,chat,role,command,text,reply) {
         if (!chat.endsWith('@g.us') || (role && role!=='geral')) await reply('Este comando está disponível no grupo Entrada.');
         return;
     }
-    if (command==='!iniciar') return reply('Envie !criar seguido da ficha preenchida.\nDistribua 15 pontos, de 0 a 5 por atributo.\nLinhagem somente para prateados.\n\n'+form);
+    if (command==='!iniciar') return reply('Envie !criar seguido da ficha preenchida.\nDistribua 15 pontos, de 0 a 5 por atributo.\nLinhagem somente para prateados (nome da casa ou Aleatória).\n\n'+form);
     const match=text.match(/^!criar\b[ \t]*(#[0-9]{3})?[ \t]*(?:\r?\n)?([\s\S]*)$/i);
     if (!match || !match[2].trim()) return reply('Envie !criar seguido da ficha completa. Para corrigir: !criar #001 seguido da ficha corrigida.');
     let ficha;
@@ -203,8 +219,12 @@ async function registrationCommand(sock,msg,chat,role,command,text,reply) {
     check(error);
     if (!data.ok) return reply(data.message);
     const label=formatId(data.id);
-    const sent=await tryNotify(sock,council,characterText({...ficha,id:data.id,status:'pendente'})+'\n\nConfira se o avatar corresponde a uma pessoa real.\n!adm aprovar '+label+'\n!adm corrigir '+label+' [motivo]');
-    await reply('Inscrição '+label+' recebida. Vaga e avatar reservados. Aguarde a análise do Conselho.'+(sent?'':' A entrega ao Conselho falhou; a administração pode consultar a ficha.'));
+    const sent=await tryNotify(sock,council,characterText({...ficha,...data,status:'pendente'})+'\n\nConfira se o avatar corresponde a uma pessoa real.\n!adm aprovar '+label+'\n!adm corrigir '+label+' [motivo]');
+    const resultLines = [
+        ...(ficha.house==='aleatoria' ? [(data.house_drawn ? 'Linhagem sorteada: ' : 'Linhagem mantida: ') + data.house] : []),
+        ...(data.power_rarity ? ['D100: ' + data.power_roll, 'Raridade do poder: ' + data.power_rarity] : [])
+    ];
+    await reply(['Inscrição '+label+' recebida. Vaga e avatar reservados.',...resultLines,'Aguarde a análise do Conselho.'+(sent?'':' A entrega ao Conselho falhou; a administração pode consultar a ficha.')].join('\n'));
 }
 
 async function registrationAdmin(sock,action,args,text,reply) {
@@ -220,6 +240,18 @@ async function registrationAdmin(sock,action,args,text,reply) {
     const idArg=args[0];
     if (!/^#[0-9]{3}$/.test(idArg||'') || idArg==='#000') return reply('Informe o ID da inscrição, por exemplo #001.');
     const id=Number(idArg.slice(1));
+    if (action==='apagar') {
+        if (args.length===1) {
+            const {data,error}=await supabase.from('characters').select('id,name,status').eq('id',id).maybeSingle();
+            check(error);
+            if (!data) return reply('Ficha não encontrada.');
+            return reply('Atenção: a ficha '+formatId(id)+' ('+data.name+') será apagada permanentemente. A vaga e o avatar serão liberados e o ID não será reutilizado. Para confirmar, envie !adm apagar '+formatId(id)+' confirmar.');
+        }
+        if (args.length!==2 || args[1]!=='confirmar') return reply('Use !adm apagar #001 e depois !adm apagar #001 confirmar.');
+        const {data,error}=await supabase.from('characters').delete().eq('id',id).select('id').maybeSingle();
+        check(error);
+        return reply(data ? 'Ficha '+formatId(id)+' apagada definitivamente. Nome, avatar e vaga liberados.' : 'Ficha não encontrada.');
+    }
     if (action==='ficha') {
         if (args.length!==1) return reply('Use !adm ficha #001.');
         const {data,error}=await supabase.from('characters').select('*').eq('id',id).maybeSingle();
@@ -239,8 +271,9 @@ async function registrationAdmin(sock,action,args,text,reply) {
     const approved=status==='aprovado';
     const entry=await getGroup('entrada');
     const mention='@'+data.player_jid.split('@')[0];
-    const groupText=approved ? mention+' — sua ficha '+label+' foi aprovada.' : mention+' — sua ficha '+label+' precisa de correção. Confira a mensagem privada.';
-    const privateText=approved ? 'Bem-vindo ao Bloodborne! Sua ficha '+label+' ('+data.name+') foi aprovada.' : 'A ficha '+label+' precisa de correção.\nMotivo: '+reason+'\nReenvie a ficha completa no grupo Entrada com !criar '+label+'.';
+    const powerText=approved && data.blood==='prateado' ? '\nPoder: '+housePowers[data.house] : '';
+    const groupText=approved ? mention+' — sua ficha '+label+' foi aprovada.'+powerText : mention+' — sua ficha '+label+' precisa de correção. Confira a mensagem privada.';
+    const privateText=approved ? 'Bem-vindo ao Bloodborne! Sua ficha '+label+' ('+data.name+') foi aprovada.'+powerText : 'A ficha '+label+' precisa de correção.\nMotivo: '+reason+'\nReenvie a ficha completa no grupo Entrada com !criar '+label+'.';
     const results=await Promise.all([tryNotify(sock,entry,groupText,[data.player_jid]),tryNotify(sock,data.player_jid,privateText)]);
     return reply('Ficha '+label+(approved?' aprovada.':' enviada para correção.')+(results.every(Boolean)?'':' Uma ou mais notificações não foram entregues.'));
 }
@@ -259,7 +292,7 @@ export async function handleCommand(sock, msg) {
 
     const [command, action, ...args] = text.toLowerCase().split(/\s+/);
     if (!['!ping','!adm','!iniciar','!criar'].includes(command)) return;
-    console.log('[Comando]', command, command === '!adm' ? (['grupo','add','rem','cargos','grupos','ajuda','aprovar','corrigir','inscricoes','ficha'].includes(action) ? action : 'outro') : '', group ? 'grupo' : 'privado');
+    console.log('[Comando]', command, command === '!adm' ? (['grupo','add','rem','cargos','grupos','ajuda','aprovar','corrigir','inscricoes','ficha','apagar'].includes(action) ? action : 'outro') : '', group ? 'grupo' : 'privado');
     const reply = (message, mentions = []) => sock.sendMessage(chat, {
         text: message,
         ...(mentions.length ? { mentions } : {})
@@ -350,7 +383,7 @@ export async function handleCommand(sock, msg) {
         }
     }
 
-    if (['inscricoes','ficha','aprovar','corrigir'].includes(action)) {
+    if (['inscricoes','ficha','aprovar','corrigir','apagar'].includes(action)) {
         try {
             return await registrationAdmin(sock,action,args,text,reply);
         } catch (error) {
@@ -398,7 +431,7 @@ export async function handleCommand(sock, msg) {
     }
 
     if (action === 'ajuda' || !action) {
-        return reply(['!adm grupo [função]', '!adm grupos', '!adm cargos', '!adm ajuda', '!adm inscricoes', '!adm ficha #001', '!adm aprovar #001', '!adm corrigir #001 [motivo]',
+        return reply(['!adm grupo [função]', '!adm grupos', '!adm cargos', '!adm ajuda', '!adm inscricoes', '!adm ficha #001', '!adm aprovar #001', '!adm corrigir #001 [motivo]', '!adm apagar #001',
             ...(isOwner ? ['!adm add @usuário', '!adm rem @usuário'] : [])].join('\n'));
     }
 }
