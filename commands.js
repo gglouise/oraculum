@@ -414,7 +414,7 @@ async function registrationAdmin(sock,action,args,text,reply) {
     const mention='@'+data.player_jid.split('@')[0];
     const powerText=approved && data.blood==='prateado' ? '\nPoder: '+housePowers[data.house] : '';
     const groupText=approved ? mention+' — sua ficha '+label+' foi aprovada.'+powerText : mention+' — sua ficha '+label+' precisa de correção. Confira a mensagem privada.';
-    const privateText=approved ? 'Bem-vindo ao Bloodborne! Sua ficha '+label+' ('+data.name+') foi aprovada.'+powerText : 'A ficha '+label+' precisa de correção.\nMotivo: '+reason+'\nReenvie a ficha completa no grupo Entrada com !criar '+label+'.';
+    const privateText=approved ? 'Bem-vindo ao ' + (process.env.RPG_NAME?.trim() || 'Bloodborne') + '! Sua ficha '+label+' ('+data.name+') foi aprovada.'+powerText : 'A ficha '+label+' precisa de correção.\nMotivo: '+reason+'\nReenvie a ficha completa no grupo Entrada com !criar '+label+'.';
     const results=await Promise.all([tryNotify(sock,entry,groupText,[data.player_jid]),tryNotify(sock,data.player_jid,privateText)]);
     return reply('Ficha '+label+(approved?' aprovada.':' enviada para correção.')+(results.every(Boolean)?'':' Uma ou mais notificações não foram entregues.'));
 }
